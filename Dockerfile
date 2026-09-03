@@ -32,8 +32,8 @@ USER appuser
 ENV PATH="/app/.venv/bin:$PATH"
 ENV PYTHONUNBUFFERED=1
 # Use file-based keyring backend for Docker (no system keyring available)
-ENTRYPOINT ["mcp-proxy", "--host=0.0.0.0", "--port=8080", "--pass-environment", "--", "okta-mcp-server"]
+ENV PYTHON_KEYRING_BACKEND=keyrings.alt.file.PlaintextKeyring
 
 # Expose HTTP bridge port and run through mcp-proxy so the stdio server is reachable over HTTP/SSE
 EXPOSE 8080
-ENTRYPOINT ["mcp-proxy", "--host=0.0.0.0", "--port=8080", "--", "okta-mcp-server"]
+ENTRYPOINT ["mcp-proxy", "--host=0.0.0.0", "--port=8080", "--pass-environment", "--", "okta-mcp-server"]
