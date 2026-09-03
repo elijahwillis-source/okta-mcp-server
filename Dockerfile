@@ -21,6 +21,7 @@ COPY src ./src
 COPY README.md ./
 
 RUN uv sync --no-dev
+RUN uv pip install --python /app/.venv/bin/python mcp-proxy
 
 # Create non-root user for security
 RUN useradd --create-home --shell /bin/bash appuser \
@@ -33,5 +34,6 @@ ENV PYTHONUNBUFFERED=1
 # Use file-based keyring backend for Docker (no system keyring available)
 ENV PYTHON_KEYRING_BACKEND=keyrings.alt.file.PlaintextKeyring
 
-# Run the server using the console script entry point
-ENTRYPOINT ["okta-mcp-server"]
+# Expose HTTP bridge port and run through mcp-proxy so the stdio server is reachable over HTTP/SSE
+EXPOSE 8080
+ENTRYPOINT ["mcp-proxy", "--host=0.0.0.0", "--port=8080", "--", "okta-mcp-server"]
