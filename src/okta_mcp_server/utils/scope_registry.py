@@ -64,6 +64,22 @@ TOOL_SCOPE_REGISTRY: dict[str, str] = {
     "activate_application":                 "okta.apps.manage",
     "deactivate_application":               "okta.apps.manage",
     # ------------------------------------------------------------------
+    # App assignment & provisioning  (src/okta_mcp_server/tools/app_provisioning/app_provisioning.py)
+    # ------------------------------------------------------------------
+    "list_application_users":               "okta.apps.read",
+    "list_application_group_assignments":   "okta.apps.read",
+    "get_provisioning_connection":          "okta.apps.read",
+    "get_application_user_schema":          "okta.apps.read",
+    "list_application_keys":                "okta.apps.read",
+    "preview_saml_metadata":                "okta.apps.read",
+    "assign_group_to_application":          "okta.apps.manage",
+    "unassign_group_from_application":      "okta.apps.manage",
+    "assign_user_to_application":           "okta.apps.manage",
+    "unassign_user_from_application":       "okta.apps.manage",
+    "set_provisioning_connection":          "okta.apps.manage",
+    "activate_provisioning_connection":     "okta.apps.manage",
+    "deactivate_provisioning_connection":   "okta.apps.manage",
+    # ------------------------------------------------------------------
     # Policies  (src/okta_mcp_server/tools/policies/policies.py)
     # ------------------------------------------------------------------
     "list_policies":                        "okta.policies.read",
