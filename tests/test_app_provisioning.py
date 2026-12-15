@@ -82,9 +82,19 @@ async def test_no_elicitation_without_confirm_word_changes_nothing(tool, kwargs,
     assert out.get("confirmation_required") is True
 
 
+def _set_post_state(client, tool):
+    """Make the verify-after-write lookups report the state each tool should produce."""
+    assigned = (object(), None, None)
+    missing = (None, None, "E0000007 Not found")
+    client.get_application_user.return_value = assigned if tool == "assign_user_to_application" else missing
+    client.get_application_group_assignment.return_value = (
+        assigned if tool == "assign_group_to_application" else missing)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tool,kwargs,sdk_call", WRITES)
 async def test_accepted_confirmation_executes_once(tool, kwargs, sdk_call, client, ctx_elicit_accept_true):
+    _set_post_state(client, tool)
     with patch(MOD, return_value=client):
         out = _parse(await getattr(ap, tool)(ctx=ctx_elicit_accept_true, dry_run=False, **kwargs))
     getattr(client, sdk_call).assert_awaited_once()
@@ -140,3 +150,64 @@ def test_all_tools_in_scope_registry():
     from okta_mcp_server.utils.scope_registry import TOOL_SCOPE_REGISTRY
     for tool, _, _ in WRITES:
         assert TOOL_SCOPE_REGISTRY[tool] == "okta.apps.manage"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["assign_group_to_application", "unassign_group_from_application"])
+async def test_everyone_refused_with_real_sdk_group_shape(tool, client, ctx_elicit_accept_true):
+    """Regression: the SDK wraps group.profile (oneOf), so profile.name is missing."""
+    import okta.models as m
+    everyone = m.Group.from_dict({"id": GROUP_ID, "type": "BUILT_IN", "profile": {"name": "Everyone"}})
+    client.get_group.return_value = (everyone, None, None)
+    with patch(MOD, return_value=client):
+        out = _parse(await getattr(ap, tool)(ctx=ctx_elicit_accept_true, app_id=APP_ID, group_id=GROUP_ID))
+    assert "Everyone" in out["error"]
+
+
+@pytest.mark.asyncio
+async def test_real_sdk_group_name_is_read(client, ctx_elicit_accept_true):
+    import okta.models as m
+    grp = m.Group.from_dict({"id": GROUP_ID, "type": "OKTA_GROUP", "profile": {"name": "Eng"}})
+    client.get_group.return_value = (grp, None, None)
+    with patch(MOD, return_value=client):
+        out = _parse(await ap.assign_group_to_application(ctx=ctx_elicit_accept_true, app_id=APP_ID, group_id=GROUP_ID))
+    assert out["plan"]["group"]["name"] == "Eng"
+    assert out["plan"]["group"]["type"] == "OKTA_GROUP"
+
+
+@pytest.mark.asyncio
+async def test_false_error_but_assignment_exists_reports_success(client, ctx_elicit_accept_true):
+    """Regression: Okta returned 404 AppInstance though the user WAS assigned."""
+    client.assign_user_to_application.return_value = (None, None, "E0000007 Not found (AppInstance)")
+    client.get_application_user.return_value = (object(), None, None)
+    with patch(MOD, return_value=client):
+        out = _parse(await ap.assign_user_to_application(
+            ctx=ctx_elicit_accept_true, app_id=APP_ID, user_id=USER_ID, dry_run=False))
+    assert out["executed"] is True and out["verified"] is True
+    assert "IS in effect" in out["warning"]
+
+
+@pytest.mark.asyncio
+async def test_real_failure_reported_as_not_executed(client, ctx_elicit_accept_true):
+    client.assign_user_to_application.return_value = (None, None, "E0000001 boom")
+    client.get_application_user.return_value = (None, None, "E0000007 Not found")
+    with patch(MOD, return_value=client):
+        out = _parse(await ap.assign_user_to_application(
+            ctx=ctx_elicit_accept_true, app_id=APP_ID, user_id=USER_ID, dry_run=False))
+    assert out["executed"] is False
+    assert "boom" in out["error"]
+
+
+@pytest.mark.asyncio
+async def test_unverifiable_outcome_tells_caller_not_to_retry_blindly(client, ctx_elicit_accept_true):
+    client.get_application_user.side_effect = RuntimeError("network")
+    with patch(MOD, return_value=client):
+        out = _parse(await ap.assign_user_to_application(
+            ctx=ctx_elicit_accept_true, app_id=APP_ID, user_id=USER_ID, dry_run=False))
+    assert out["executed"] is None
+    assert "Re-check before retrying" in out["error"]
+
+
+def test_enum_display_is_plain():
+    import okta.models as m
+    assert ap._enum_str(m.GroupType.BUILT_IN) == "BUILT_IN"

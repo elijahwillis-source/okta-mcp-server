@@ -65,26 +65,41 @@ def _dump(model: Any) -> Any:
     return _scrub(model)
 
 
+def _enum_str(value: Any) -> Optional[str]:
+    """Render SDK enums as their plain value (INACTIVE, not ApplicationLifecycleStatus.INACTIVE)."""
+    if value is None:
+        return None
+    return str(getattr(value, "value", value))
+
+
+def _unwrap(obj: Any) -> Any:
+    """SDK oneOf wrappers (e.g. GroupProfile) hold the real model in ``actual_instance``."""
+    inner = getattr(obj, "actual_instance", None)
+    return inner if inner is not None else obj
+
+
 async def _app_summary(client: Any, app_id: str) -> tuple[Optional[dict], Optional[str]]:
     app, _, err = await client.get_application(app_id)
     if err or app is None:
         return None, f"Could not load application {app_id}: {err or 'empty response'}"
-    return {"id": app_id, "label": getattr(app, "label", None), "status": str(getattr(app, "status", None)),
-            "sign_on_mode": str(getattr(app, "sign_on_mode", None))}, None
+    return {"id": app_id, "label": getattr(app, "label", None), "status": _enum_str(getattr(app, "status", None)),
+            "sign_on_mode": _enum_str(getattr(app, "sign_on_mode", None))}, None
 
 
 async def _group_summary(client: Any, group_id: str) -> tuple[Optional[dict], Optional[str]]:
     group, _, err = await client.get_group(group_id)
     if err or group is None:
         return None, f"Could not load group {group_id}: {err or 'empty response'}"
-    gtype = str(getattr(group, "type", "") or "")
-    name = getattr(getattr(group, "profile", None), "name", None)
+    gtype = _enum_str(getattr(group, "type", None)) or ""
+    name = getattr(_unwrap(getattr(group, "profile", None)), "name", None)
     members, _, merr = await client.list_group_users(group_id, limit=200)
     count = None if merr else len(members or [])
     return {
         "id": group_id, "name": name, "type": gtype,
         "member_count": (f"{count}+" if count == 200 else count),
-        "is_everyone": name == "Everyone" and "BUILT_IN" in gtype.upper(),
+        # Okta's only BUILT_IN group is "Everyone"; match on either signal so a
+        # missing name can never disable the guard.
+        "is_everyone": gtype.upper() == "BUILT_IN" or name == "Everyone",
     }, None
 
 
@@ -108,6 +123,41 @@ async def _confirm_write(ctx: Context, message: str, confirmation: Optional[str]
     if confirmation == CONFIRM_WORD:
         return None
     return outcome.fallback_response
+
+
+async def _user_assigned(client: Any, app_id: str, user_id: str) -> Optional[bool]:
+    """True/False if we can tell whether the user is assigned; None if the check itself failed."""
+    try:
+        au, _, err = await client.get_application_user(app_id, user_id)
+    except Exception:
+        return None
+    if err:
+        return False if "E0000007" in str(err) or "404" in str(err) else None
+    return au is not None
+
+
+async def _group_assigned(client: Any, app_id: str, group_id: str) -> Optional[bool]:
+    try:
+        ga, _, err = await client.get_application_group_assignment(app_id, group_id)
+    except Exception:
+        return None
+    if err:
+        return False if "E0000007" in str(err) or "404" in str(err) else None
+    return ga is not None
+
+
+def _verified(result: dict, err: Any, actual: Optional[bool], expected: bool) -> dict:
+    """Report what Okta actually ended up with, not just what the API call returned."""
+    if actual is expected:
+        if err:
+            result["warning"] = f"Okta returned an error ({err}) but the change IS in effect (verified)."
+        result["executed"] = True
+        result["verified"] = True
+        return result
+    if actual is None:
+        return {**result, "executed": None, "verified": False,
+                "error": f"Could not verify the outcome. API said: {err or 'success'}. Re-check before retrying."}
+    return {**result, "executed": False, "verified": True, "error": str(err) if err else "Change not in effect."}
 
 
 def _audit(action: str, **fields: Any) -> None:
@@ -275,10 +325,10 @@ async def assign_group_to_application(
         return blocked
     body = okta_models.ApplicationGroupAssignment(profile=profile) if profile else None
     _, _, err = await client.assign_group_to_application(app_id, group_id, body)
-    if err:
-        return {"error": str(err)}
-    _audit("assign_group", app_id=app_id, group_id=group_id)
-    return {"executed": True, "plan": plan}
+    out = _verified({"plan": plan}, err, await _group_assigned(client, app_id, group_id), True)
+    if out.get("executed"):
+        _audit("assign_group", app_id=app_id, group_id=group_id)
+    return out
 
 
 @mcp.tool()
@@ -309,10 +359,10 @@ async def unassign_group_from_application(
     if blocked:
         return blocked
     _, _, err = await client.unassign_application_from_group(app_id, group_id)
-    if err:
-        return {"error": str(err)}
-    _audit("unassign_group", app_id=app_id, group_id=group_id)
-    return {"executed": True, "plan": plan}
+    out = _verified({"plan": plan}, err, await _group_assigned(client, app_id, group_id), False)
+    if out.get("executed"):
+        _audit("unassign_group", app_id=app_id, group_id=group_id)
+    return out
 
 
 @mcp.tool()
@@ -331,7 +381,7 @@ async def assign_user_to_application(
         return {"error": e1 or f"Could not load user {user_id}: {uerr}"}
     login = getattr(getattr(user, "profile", None), "login", None)
     plan = {"action": "assign_user_to_application", "app": app,
-            "user": {"id": user_id, "login": login, "status": str(getattr(user, "status", None))}, "profile": profile}
+            "user": {"id": user_id, "login": login, "status": _enum_str(getattr(user, "status", None))}, "profile": profile}
     if dry_run:
         return {"dry_run": True, "plan": plan, "next_step": "Re-call with dry_run=False after the human approves."}
     blocked = await _confirm_write(ctx, f"Assign user {login} to '{app['label']}'?", confirmation, plan)
@@ -339,10 +389,10 @@ async def assign_user_to_application(
         return blocked
     body = okta_models.AppUserAssignRequest(id=user_id, **({"profile": profile} if profile else {}))
     _, _, err = await client.assign_user_to_application(app_id, body)
-    if err:
-        return {"error": str(err)}
-    _audit("assign_user", app_id=app_id, user_id=user_id)
-    return {"executed": True, "plan": plan}
+    out = _verified({"plan": plan}, err, await _user_assigned(client, app_id, user_id), True)
+    if out.get("executed"):
+        _audit("assign_user", app_id=app_id, user_id=user_id)
+    return out
 
 
 @mcp.tool()
@@ -367,10 +417,10 @@ async def unassign_user_from_application(
     if blocked:
         return blocked
     _, _, err = await client.unassign_user_from_application(app_id, user_id)
-    if err:
-        return {"error": str(err)}
-    _audit("unassign_user", app_id=app_id, user_id=user_id)
-    return {"executed": True, "plan": plan}
+    out = _verified({"plan": plan}, err, await _user_assigned(client, app_id, user_id), False)
+    if out.get("executed"):
+        _audit("unassign_user", app_id=app_id, user_id=user_id)
+    return out
 
 
 @mcp.tool()
