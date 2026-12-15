@@ -21,7 +21,7 @@ COPY src ./src
 COPY README.md ./
 
 RUN uv sync --no-dev
-RUN uv pip install --python /app/.venv/bin/python mcp-proxy
+RUN uv pip install --python /app/.venv/bin/python mcp-proxy==0.15.2
 
 # Create non-root user for security
 RUN useradd --create-home --shell /bin/bash appuser \
@@ -36,4 +36,4 @@ ENV PYTHON_KEYRING_BACKEND=keyrings.alt.file.PlaintextKeyring
 
 # Expose HTTP bridge port and run through mcp-proxy so the stdio server is reachable over HTTP/SSE
 EXPOSE 8080
-ENTRYPOINT ["mcp-proxy", "--host=0.0.0.0", "--port=8080", "--pass-environment", "--", "okta-mcp-server"]
+ENTRYPOINT ["mcp-proxy", "--host=0.0.0.0", "--port=8080", "--allowed-host=okta-mcp.coolify.thoughtspot.com", "--pass-environment", "--", "okta-mcp-server"]
